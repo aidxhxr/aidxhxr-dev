@@ -11,6 +11,7 @@ import CompanyBrain from "@/content/writing/company-brain.mdx";
 import Grokeye from "@/content/writing/grokeye.mdx";
 import PinnResearch from "@/content/writing/pinn-research.mdx";
 import Swatgpt from "@/content/writing/swatgpt.mdx";
+import SparkKernels from "@/content/writing/spark-kernels.mdx";
 import ResearchArticle from "@/components/research/article";
 
 const postComponents: Record<string, React.ComponentType<MDXProps>> = {
@@ -19,6 +20,7 @@ const postComponents: Record<string, React.ComponentType<MDXProps>> = {
   "company-brain": CompanyBrain,
   grokeye: Grokeye,
   "pinn-research": PinnResearch,
+  "spark-kernels": SparkKernels,
   swatgpt: Swatgpt,
 };
 

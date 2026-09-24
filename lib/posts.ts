@@ -10,6 +10,15 @@ export type Post = {
 
 export const posts: Post[] = [
   {
+    slug: "spark-kernels",
+    kind: "Engineering",
+    readingMinutes: 11,
+    title: "spark-kernels: matching cublas on an rtx 5090 by hand",
+    date: "2026-09-24",
+    description:
+      "Six CUDA kernel ladders on a Blackwell card. A bf16 GEMM written from mma.sync that lands at cuBLAS speed from 1024 cubed to decode shapes, memory-bound kernels at the copy roof, and the two things a spec sheet gets wrong about this GPU.",
+  },
+  {
     slug: "company-brain",
     kind: "Engineering",
     readingMinutes: 8,

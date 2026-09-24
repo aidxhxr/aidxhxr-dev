@@ -5,6 +5,7 @@ import AsciiMorph from "@/components/ascii-morph";
 
 export default function Home() {
   const selections = [
+    { slug: "spark-kernels", note: "CUDA kernels on a Blackwell card, benchmarked until they matched cuBLAS." },
     { slug: "pinn-research", note: "Learning biological mechanisms from data, and figuring out when we can’t." },
     { slug: "swatgpt", note: "A campus assistant, from scraping course catalogs to keeping inference local." },
     { slug: "grokeye", note: "Voice, vision, and object tracking, built over a day at Grokathon." },

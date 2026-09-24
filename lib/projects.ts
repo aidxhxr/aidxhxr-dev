@@ -11,6 +11,15 @@ export type Project = {
 
 export const projects: Project[] = [
   {
+    name: "spark-kernels",
+    description:
+      "Hand-written CUDA kernels for LLM inference on an RTX 5090: RMSNorm, SwiGLU, softmax, fp32 and bf16 GEMM, each as a ladder of variants benchmarked against cuBLAS and PyTorch and profiled with Nsight Compute. The bf16 GEMM runs at cuBLAS speed from 1024 cubed up and on decode shapes.",
+    github: "https://github.com/aidxhxr/spark-kernels",
+    slug: "spark-kernels",
+    date: "Sep 2026",
+    tags: ["CUDA", "C++", "PyTorch", "Nsight Compute"],
+  },
+  {
     name: "Company Brain",
     description:
       "AI assistant for small businesses, built with Silkroad Innovation Hub. Every chat gets triaged and distilled into a wikilinked Markdown vault behind an approval queue; reaches owners over iMessage and email with a budget monitor, audit log, and trust ramp in front of anything that sends.",
