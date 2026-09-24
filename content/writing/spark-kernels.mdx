@@ -1,0 +1,88 @@
+I have an RTX 5090 and a copy of cuBLAS. cuBLAS is what PyTorch calls when you write `a @ b`, and it is very good. I wanted to know how close I could get to it with kernels I wrote myself, and what I'd learn about the card on the way. So I wrote the pieces of a Llama decoder block from scratch: RMSNorm, SwiGLU, softmax, an fp32 GEMM and a bf16 tensor-core GEMM. Each one is a ladder. Variant 0 is the naive version. Every variant after it changes one thing, and every variant gets benchmarked and profiled, so the ladder tells you what each change bought.
+
+The short version: the bf16 GEMM lands at cuBLAS speed on most shapes, the memory-bound kernels sit at the copy roof, and two things about the 5090 turned out to be different from what the spec sheet says. Code is at [github.com/aidxhxr/spark-kernels](https://github.com/aidxhxr/spark-kernels).
+
+The repo is called spark-kernels because it was going to run on a DGX Spark. The Spark hasn't arrived. The 5090 has 170 SMs, 32 GB of GDDR7 and a 96 MB L2, and it's the same consumer Blackwell family as the GB10 in the Spark, so the kernels build for both with one flag.
+
+## how things are measured
+
+Every bench binary checks each variant against a reference before timing it. The row kernels are checked against a CPU double-precision version, the GEMMs against cuBLAS. Then it times with CUDA events, median of 100 launches after a 300 ms clock ramp, and writes a JSON line per row with the median, the minimum, and the device it ran on. A script turns those into tables and a roofline plot. PyTorch eager runs the same shapes for a second comparison.
+
+I also wrote a small bench that measures the card's actual compute peaks instead of quoting them. A loop of `mma.sync.m16n8k16` on register-resident operands sustains 258.7 TFLOPS of dense bf16. A loop of independent fp32 FMA chains sustains 123.4 TFLOPS. NVIDIA publishes no dense bf16 number for this card, and the fp32 spec of 104.8 TFLOPS assumes a 2.41 GHz boost clock. The bench reads the clock during the loop with `globaltimer` and it's at 2,976 MHz. So the peaks the results use are measured, at the clock the card actually ran.
+
+`cudaMemcpy` device to device gets 1,532 GB/s. The spec says 1,792. That 85% is the real roof for anything memory-bound, and every percentage below is against the spec, so they're a little conservative.
+
+## the bf16 gemm
+
+This is the one that matters. A 4096 by 4096 by 4096 GEMM in bf16 with fp32 accumulation, and then the shapes a 7B model actually runs: 4096 tokens against the 11008-wide MLP weights, and decode shapes with 16 or 64 tokens.
+
+Variant 0 is a WMMA kernel that loads fragments straight from global memory. 25 TFLOPS at 4096 cubed, 11% of cuBLAS. Variant 1 stages a 128 by 128 by 32 tile through shared memory with padding against bank conflicts: 151 TFLOPS. Variant 2 adds a two-stage `cp.async` pipeline so the next tile's copy is in flight while the tensor cores work on the current one: 182 TFLOPS, 81% of cuBLAS. That's where the WMMA API tops out, and it's where a lot of write-ups stop.
+
+<Figure src="/writing/spark-kernels/hgemm-ladder.png" alt="Horizontal bar chart of bf16 GEMM throughput per variant on six shapes, with an orange tick for cuBLAS on each. Variant 3 reaches the tick on every shape from 4096 cubed up." caption="the bf16 gemm ladder against cublas on the same shape, same stream, same timing loop." width={1428} height={782} />
+
+Variant 3 drops WMMA. It issues `mma.sync.m16n8k16` directly and loads the fragments with `ldmatrix`, so the fragment layout is explicit and each warp does six shared-memory instructions per sixteen tensor-core instructions. The shared-memory tile is XOR swizzled instead of padded, which is conflict-free with no wasted bytes. The pipeline is three stages deep, in 49 KB of dynamic shared memory, so two tiles are always in flight. The epilogue writes bf16 pairs straight from the accumulator registers without going through shared memory. At 8192 cubed, Nsight Compute has the tensor pipe active 94.9% of the time, with 247 thousand bank conflicts in 403 million shared-memory wavefronts.
+
+At 8192 cubed that got 220 TFLOPS against cuBLAS at 232. At 4096 cubed it got 200, which was only 88% of cuBLAS, and the profile said the kernel was fine. So the problem was somewhere else.
+
+### 170 is 2 times 5 times 17
+
+The 5090 has 170 SMs. Two blocks of this kernel fit per SM, so 340 blocks run at once. A 4096 by 4096 output in 128 by 128 tiles is 1,024 tiles. 1,024 over 340 is 3.01. Three full waves, then four tiles running alone on four SMs for as long as a whole wave took. A quarter of the runtime for nothing.
+
+No power-of-two grid divides evenly into 170, so this happens on every square shape. The fix is to split the tiles of the last partial wave along K across the idle SMs. Each of those blocks accumulates a slice of K into an fp32 workspace with atomics, and whichever block finishes a tile last converts it to bf16. That's split-K on the tail only, in the spirit of Stream-K. It took 4096 cubed from 200 to 225 TFLOPS, and the 11008-wide shapes along with it.
+
+| M x N x K | v3 TFLOPS | cuBLAS TFLOPS | v3 / cuBLAS |
+|---|---|---|---|
+| 1024 x 1024 x 1024 | 122.5 | 121.4 | 100.9% |
+| 2048 x 2048 x 2048 | 166.1 | 172.5 | 96.3% |
+| 4096 x 4096 x 4096 | 224.9 | 225.7 | 99.7% |
+| 8192 x 8192 x 8192 | 220.4 | 232.2 | 94.9% |
+| 4096 x 4096 x 11008 | 224.8 | 227.6 | 98.8% |
+| 4096 x 11008 x 4096 | 224.5 | 239.4 | 93.8% |
+
+### the roof is the power limit
+
+There's a gap left at 8192 cubed, and it isn't the kernel. I sampled `nvidia-smi` at 250 ms while the 8192 GEMM ran back to back. The clock starts at 2,977 MHz, hits 600 W within a second, and settles between 2,720 and 2,780 MHz with the software power cap bit set. cuBLAS does the same. So the 258.7 TFLOPS I measured is the roof for a kernel that fits in the power budget, and a real GEMM runs at 2.75 GHz, which scales the roof to about 239 TFLOPS. That is exactly the range cuBLAS lands in on the large shapes, 233 to 241. On a 5090 the tensor-core peak you can use is set by the power limit, not by the tensor cores, and the last few percent against cuBLAS are about doing the same work with fewer joules.
+
+### 1024 cubed and the decode shapes
+
+The first version of variant 3 needed M to be a multiple of 128. That excluded 1024 cubed, where it ran at 52% of cuBLAS because 64 tiles can't fill 340 slots and splitting them ten ways along K costs more than it saves. It also excluded every decode shape. When you generate a token, M is the batch size, 16 or 64 or fewer, and the GEMM is nothing but streaming the weight matrix past a sliver of activations. That's the shape an inference server spends most of its time on and the kernel couldn't launch on it.
+
+The kernel is now templated on the tile height too. Rows past M are loaded with a zero-filling `cp.async`, which reads nothing and writes zeros to shared memory, so any multiple of 16 rows works. The launch picks the tile per call. If a 128 by 128 grid fills at least one wave it uses that. Otherwise 64 by 128, otherwise 64 by 64 with a deeper K step. For decode shapes it also adds a fourth pipeline stage, because at that point the kernel is a memory stream and the tensor cores are mostly idle.
+
+<Figure src="/writing/spark-kernels/decode.png" alt="Bar chart of GB/s on four decode shapes, hgemm v3 against cuBLAS, with a dotted line at the 1530 GB/s cudaMemcpy roof. The two are within a few percent of each other on every shape." caption="decode shapes. m is the batch size, and the whole gemm is streaming the weight matrix once." width={1428} height={562} />
+
+One thing I got wrong the first time. My first decode numbers were 1,730 to 1,880 GB/s, which is above what GDDR7 can deliver. A 4096 by 4096 bf16 weight matrix is 32 MB, and the 96 MB L2 was keeping it between iterations, so both cuBLAS and my kernel were reading from cache. A real decode step touches every layer's weights once per token and none of them are in L2 when you get back to them. The bench now rotates through enough copies of B to exceed 256 MB, and the honest numbers are 1,160 to 1,470 GB/s for both sides. The kernel is at 97 to 104% of cuBLAS across the four shapes, and 1024 cubed went from 52% to 101%.
+
+Those decode kernels are 30 to 60 microseconds long. Launch latency and the pipeline prologue are a visible share at that length, and both sides are still 5 to 25% under the copy roof. There's a 16-row tile I haven't written yet.
+
+## fp32 gemm
+
+I expected this one to be easier and it wasn't. The best rung is at 84 to 90% of cuBLAS and cuBLAS itself is only at 54% of the measured FMA peak. The reason is shared-memory bandwidth. An SM on this part issues 128 fp32 FMAs per clock and reads 128 bytes per clock from shared memory. With an 8 by 8 register tile per thread, each FMA needs one byte from shared memory, so you're at the limit before you've done anything wrong. cuBLAS is stuck at the same wall.
+
+Variant 3 used `cp.async` and lost to variant 2, because `cp.async` can't transpose and the A tile has to be read with strided scalar loads. Variant 4 prefetches the next tile into registers during the FMAs instead, and the transpose happens for free in the register hop. That put the transposed A stores into a 4-way bank conflict, 50 million conflicts in 489 million wavefronts, which an XOR swizzle keyed on k over 4 fixed. Capping registers at 128 so two blocks fit per SM was worth another few percent. Variant 5 goes to a 256 by 128 tile with 16 by 8 micro-tiles, which is 0.75 bytes per FMA instead of 1, and it wins on the wide shapes. Nsight says the FMA pipe is 64% active on variant 4 and the issue slot is busy 68% of the time. To go further you need something other than `ld.shared`, which is what cuBLAS is presumably doing.
+
+## the memory-bound kernels
+
+RMSNorm, SwiGLU and softmax move a lot of bytes and do almost no math. The only question is whether you touch each byte once.
+
+<Figure src="/writing/spark-kernels/memory-bound.png" alt="Bar chart of achieved GB/s for the best variant of rmsnorm, fused add plus rmsnorm, softmax and swiglu on their largest shapes, all between 1509 and 1582 GB/s, with the cudaMemcpy roof at 1530 and the spec at 1792 marked." caption="best variant of each row kernel on a shape bigger than l2. all of them at the copy roof." width={1428} height={578} />
+
+The ladders here are the usual ones. Thread per row, then warp per row with a shuffle reduction, then 128-bit loads, then a block per row for wide rows. Each of those reads the row twice: once to get the sum of squares or the max, once to write the output. The second read comes out of L2, but it still costs L2 bandwidth and it isn't free.
+
+The top rung of both rmsnorm and softmax keeps the row in registers. A group of 32 to 1,024 threads owns one row, the group size chosen from the row length so no thread holds more than 32 elements, and the reduction is a warp shuffle plus one shared-memory exchange between the group's warps. The row is read from DRAM once, softmax computes `exp` once, and the output is written once. Softmax f32 at 4096 by 16384 went from 1,104 to 1,521 GB/s. RMSNorm is at 1,529 GB/s in bf16 on a 256 MB input, which is the `cudaMemcpy` number. The fused residual-add plus RMSNorm is 1.24x faster than PyTorch running the two ops, and SwiGLU is 1.6x faster than `F.silu(g) * u`, because PyTorch's version is two kernels and mine is one.
+
+One more thing the 96 MB L2 does to you. My original bench shapes were 4096 rows, and a 4096 by 1024 bf16 input is 8 MB. It never leaves L2 between iterations. The tables for those shapes read 2 to 4 TB/s, which is L2 bandwidth, and they're only interesting if you know that. I added a 16384 by 8192 shape so the headline row is a DRAM number for certain.
+
+## what i'd do next
+
+Stream-K proper, where every block gets an equal share of the total work instead of just splitting the tail. A 16-row tile for the smallest decode batches. A 64 by 64 warp tile in the big GEMM to cut the `ldmatrix` count and maybe get some of the 5% back at 8192 cubed, since that's now a power question. And I still don't know why the 11008-wide fp32 shapes lose 10% per FLOP against 4096 cubed. The row stride is 44 KB and my guess is TLB, but I haven't profiled it.
+
+The roofline for all of it is below. The GEMMs sit on their roofs. The row kernels sit on the memory line, and the ones above it are the shapes that fit in L2.
+
+<Figure src="/writing/spark-kernels/roofline.png" alt="Roofline plot for the RTX 5090 with the DRAM slope, the measured fp32 and bf16 roofs, and every best variant plotted by arithmetic intensity." caption="every best variant on the measured roofs: 1,792 gb/s dram, 123 tflops fp32, 259 tflops bf16." width={1350} height={900} />
+
+## sources
+
+- [aidxhxr/spark-kernels](https://github.com/aidxhxr/spark-kernels): the kernels, benches, tests, and one design note per kernel with the Nsight numbers behind each rung.
+- [Stream-K: Work-centric Parallel Decomposition for Dense Matrix-Matrix Multiplication on the GPU](https://arxiv.org/abs/2301.03598), Osama et al., for the wave quantization framing.
+- [CUTLASS](https://github.com/NVIDIA/cutlass) for the `ldmatrix` and swizzle conventions.
