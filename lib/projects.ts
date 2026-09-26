@@ -13,7 +13,7 @@ export const projects: Project[] = [
   {
     name: "spark-kernels",
     description:
-      "Hand-written CUDA kernels for LLM inference on an RTX 5090: RMSNorm, SwiGLU, softmax, fp32 and bf16 GEMM, each as a ladder of variants benchmarked against cuBLAS and PyTorch and profiled with Nsight Compute. The bf16 GEMM runs at cuBLAS speed from 1024 cubed up and on decode shapes.",
+      "Hand-written CUDA kernels for LLM inference on an RTX 5090: RMSNorm, SwiGLU, softmax, fp32 and bf16 GEMM and fused attention, each as a ladder of variants benchmarked against cuBLAS and PyTorch and profiled with Nsight Compute. The bf16 GEMM runs ahead of cuBLAS from 2048 cubed up with TMA and Stream-K rungs, the decode GEMM at the memory floor, and attention ahead of FlashAttention-2.",
     github: "https://github.com/aidxhxr/spark-kernels",
     slug: "spark-kernels",
     date: "Sep 2026",

@@ -12,11 +12,11 @@ export const posts: Post[] = [
   {
     slug: "spark-kernels",
     kind: "Engineering",
-    readingMinutes: 11,
-    title: "spark-kernels: matching cublas on an rtx 5090 by hand",
-    date: "2026-09-24",
+    readingMinutes: 17,
+    title: "spark-kernels: beating cublas on an rtx 5090 by hand",
+    date: "2026-09-26",
     description:
-      "Six CUDA kernel ladders on a Blackwell card. A bf16 GEMM written from mma.sync that lands at cuBLAS speed from 1024 cubed to decode shapes, memory-bound kernels at the copy roof, and the two things a spec sheet gets wrong about this GPU.",
+      "Seven CUDA kernel ladders on a Blackwell card. A bf16 GEMM that ends ahead of cuBLAS once the copies move to the TMA unit, a Stream-K schedule with a deterministic fixup, a decode kernel at the memory floor, fused attention ahead of FlashAttention-2, and three things a spec sheet gets wrong about this GPU.",
   },
   {
     slug: "company-brain",
