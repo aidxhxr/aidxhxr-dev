@@ -37,10 +37,10 @@ export default function Home() {
               label="email"
               value={
                 <a
-                  href="mailto:aaidark1@swarthmore.edu"
+                  href="mailto:amirkhanaidarkhan06@gmail.com"
                   className="text-muted hover:text-fg transition-colors link-underline"
                 >
-                  aaidark1@swarthmore.edu
+                  amirkhanaidarkhan06@gmail.com
                 </a>
               }
             />
